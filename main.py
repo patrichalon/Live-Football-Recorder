@@ -11,6 +11,25 @@ import customtkinter as ctk
 from browser_manager import BrowserManager
 from recorder import Recorder, RecorderError
 
+import os
+# Project root directory
+PROJECT_DIR = Path(__file__).resolve().parent
+
+# Local FFmpeg directory
+FFMPEG_DIR = PROJECT_DIR / "ffmpeg" / "bin"
+
+# Validate FFmpeg installation
+FFMPEG_EXE = FFMPEG_DIR / "ffmpeg.exe"
+
+if not FFMPEG_EXE.is_file():
+    raise FileNotFoundError(
+        f"FFmpeg was not found at: {FFMPEG_EXE}"
+    )
+
+# Add local FFmpeg directory to this application's PATH
+os.environ["PATH"] = (
+    str(FFMPEG_DIR) + os.pathsep + os.environ.get("PATH", "")
+)
 
 APP_TITLE = "Football Recorder"
 
@@ -20,8 +39,8 @@ class FootballRecorderApp(ctk.CTk):
         super().__init__()
 
         self.title(APP_TITLE)
-        self.geometry("760x590")
-        self.minsize(680, 520)
+        self.geometry("780x760")
+        self.minsize(680, 660)
 
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
@@ -37,6 +56,10 @@ class FootballRecorderApp(ctk.CTk):
         self.browser_thread.start()
 
         self.browser_open = False
+        self.browser_connected = False
+        self.browser_operation_pending = False
+        self.connected_mode: str | None = None
+        self.browser_mode = tk.StringVar(value="launch")
         self.recording = False
         self.output_dir = Path("recordings").resolve()
 
@@ -63,8 +86,69 @@ class FootballRecorderApp(ctk.CTk):
             text_color=("gray35", "gray70"),
         ).grid(row=1, column=0, padx=18, pady=(0, 16), sticky="w")
 
+        browser_mode = ctk.CTkFrame(self, corner_radius=14)
+        browser_mode.grid(row=1, column=0, padx=20, pady=8, sticky="ew")
+        browser_mode.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            browser_mode,
+            text="Browser mode",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).grid(row=0, column=0, padx=16, pady=(12, 6), sticky="w")
+
+        self.launch_mode_button = ctk.CTkRadioButton(
+            browser_mode,
+            text="Launch a new browser",
+            variable=self.browser_mode,
+            value="launch",
+            command=self._update_browser_mode,
+        )
+        self.launch_mode_button.grid(
+            row=0, column=1, padx=10, pady=(12, 6), sticky="w"
+        )
+        self.connect_mode_button = ctk.CTkRadioButton(
+            browser_mode,
+            text="Connect to an existing browser",
+            variable=self.browser_mode,
+            value="connect",
+            command=self._update_browser_mode,
+        )
+        self.connect_mode_button.grid(
+            row=0, column=2, padx=(10, 16), pady=(12, 6), sticky="w"
+        )
+
+        self.connection_details = ctk.CTkFrame(
+            browser_mode, fg_color="transparent"
+        )
+        self.connection_details.grid(
+            row=1, column=0, columnspan=3, padx=16, pady=(0, 12), sticky="ew"
+        )
+        self.connection_details.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            self.connection_details, text="Debugging address or port"
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+        self.endpoint_entry = ctk.CTkEntry(
+            self.connection_details, placeholder_text="127.0.0.1:9222"
+        )
+        self.endpoint_entry.insert(0, "127.0.0.1:9222")
+        self.endpoint_entry.grid(row=0, column=1, sticky="ew")
+        self.connection_help = ctk.CTkLabel(
+            self.connection_details,
+            text=(
+                "Start Chrome with --remote-debugging-port=9222 before connecting. "
+                "Keep the debugging endpoint local and trusted."
+            ),
+            text_color=("gray40", "gray65"),
+            wraplength=690,
+            justify="left",
+        )
+        self.connection_help.grid(
+            row=1, column=0, columnspan=2, pady=(6, 0), sticky="w"
+        )
+        self.connection_details.grid_remove()
+
         website = ctk.CTkFrame(self, corner_radius=14)
-        website.grid(row=1, column=0, padx=20, pady=8, sticky="ew")
+        website.grid(row=2, column=0, padx=20, pady=8, sticky="ew")
         website.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -87,8 +171,19 @@ class FootballRecorderApp(ctk.CTk):
         )
         self.open_button.grid(row=1, column=1, padx=(0, 16), pady=(0, 10))
 
+        self.disconnect_button = ctk.CTkButton(
+            website,
+            text="Disconnect",
+            command=self._disconnect_browser,
+            width=120,
+            fg_color="gray",
+            hover_color="gray30",
+            state="disabled",
+        )
+        self.disconnect_button.grid(row=1, column=2, padx=(0, 16), pady=(0, 10))
+
         settings = ctk.CTkFrame(self, corner_radius=14)
-        settings.grid(row=2, column=0, padx=20, pady=8, sticky="ew")
+        settings.grid(row=3, column=0, padx=20, pady=8, sticky="ew")
         settings.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -147,7 +242,7 @@ class FootballRecorderApp(ctk.CTk):
         self.fps_menu.grid(row=3, column=1, padx=8, pady=(6, 14), sticky="w")
 
         controls = ctk.CTkFrame(self, corner_radius=14)
-        controls.grid(row=3, column=0, padx=20, pady=8, sticky="ew")
+        controls.grid(row=4, column=0, padx=20, pady=8, sticky="ew")
 
         self.start_button = ctk.CTkButton(
             controls,
@@ -172,7 +267,7 @@ class FootballRecorderApp(ctk.CTk):
         controls.grid_columnconfigure((0, 1), weight=1)
 
         status_frame = ctk.CTkFrame(self, corner_radius=14)
-        status_frame.grid(row=4, column=0, padx=20, pady=(8, 20), sticky="nsew")
+        status_frame.grid(row=5, column=0, padx=20, pady=(8, 20), sticky="nsew")
         status_frame.grid_columnconfigure(0, weight=1)
         status_frame.grid_rowconfigure(1, weight=1)
 
@@ -192,11 +287,37 @@ class FootballRecorderApp(ctk.CTk):
             text_color=("gray40", "gray65"),
             wraplength=700,
         )
-        note.grid(row=5, column=0, padx=22, pady=(0, 14), sticky="w")
+        note.grid(row=6, column=0, padx=22, pady=(0, 14), sticky="w")
+        self._update_browser_mode()
 
     def _log(self, message: str) -> None:
         self.status_box.insert("end", message + "\n")
         self.status_box.see("end")
+
+    def _update_browser_mode(self) -> None:
+        connecting = self.browser_mode.get() == "connect"
+        if connecting:
+            self.connection_details.grid()
+            self.open_button.configure(text="Connect to browser")
+        else:
+            self.connection_details.grid_remove()
+            self.open_button.configure(text="Open browser")
+
+        endpoint_state = (
+            "normal"
+            if connecting and not self.browser_connected and not self.browser_operation_pending
+            else "disabled"
+        )
+        self.endpoint_entry.configure(state=endpoint_state)
+        mode_state = (
+            "disabled"
+            if self.browser_connected or self.browser_operation_pending
+            else "normal"
+        )
+        self.launch_mode_button.configure(state=mode_state)
+        self.connect_mode_button.configure(state=mode_state)
+        if self.browser_open:
+            self.open_button.configure(text="Navigate")
 
     def _open_browser(self) -> None:
         url = self.url_entry.get().strip()
@@ -205,34 +326,185 @@ class FootballRecorderApp(ctk.CTk):
             return
 
         self.open_button.configure(state="disabled")
-        self._log("Opening Chromium...")
-        self.browser_commands.put(("open", url))
+        self.browser_operation_pending = True
+        self._update_browser_mode()
+        if self.browser_open:
+            self._log("Navigating the selected browser page...")
+            self.browser_commands.put(("navigate", url))
+        elif self.browser_mode.get() == "connect":
+            self._log("Connecting to the existing Chrome browser...")
+            self.browser_commands.put(
+                ("connect", (self.endpoint_entry.get().strip(), url))
+            )
+        else:
+            self._log("Launching Chromium...")
+            self.browser_commands.put(("launch", url))
+
+    def _disconnect_browser(self) -> None:
+        if not self.browser_connected:
+            return
+
+        if self.connected_mode == "launch":
+            title = "Close application browser"
+            prompt = "Close the Chromium browser launched by this application?"
+        else:
+            title = "Disconnect from Chrome"
+            prompt = "Disconnect from Chrome? The manually opened browser will stay open."
+        if not messagebox.askyesno(title, prompt):
+            return
+
+        self.open_button.configure(state="disabled")
+        self.disconnect_button.configure(state="disabled")
+        if self.connected_mode == "launch":
+            self._log("Closing the application browser...")
+        else:
+            self._log("Disconnecting; Chrome will remain open...")
+        self.browser_commands.put(("close", self.connected_mode))
+
+    def _show_page_picker(self, pages: list[str], url: str) -> None:
+        picker = ctk.CTkToplevel(self)
+        picker.title("Select a browser page")
+        picker.geometry("620x190")
+        picker.transient(self)
+        picker.grab_set()
+
+        ctk.CTkLabel(
+            picker,
+            text="Choose the Chrome page to use:",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(padx=18, pady=(18, 8), anchor="w")
+        page_menu = ctk.CTkOptionMenu(picker, values=pages, width=570)
+        page_menu.set(pages[0])
+        page_menu.pack(padx=18, pady=6, fill="x")
+
+        buttons = ctk.CTkFrame(picker, fg_color="transparent")
+        buttons.pack(padx=18, pady=(8, 16), fill="x")
+
+        def select_page() -> None:
+            page_index = pages.index(page_menu.get())
+            self._log("Using the selected Chrome page...")
+            self.browser_commands.put(("select_page", (page_index, url)))
+            picker.destroy()
+
+        def cancel() -> None:
+            picker.destroy()
+            self.browser_commands.put(("close", "connect"))
+
+        ctk.CTkButton(
+            buttons, text="Use selected page", command=select_page
+        ).pack(side="left")
+        ctk.CTkButton(
+            buttons,
+            text="Cancel",
+            command=cancel,
+            fg_color="gray",
+            hover_color="gray30",
+        ).pack(side="right")
+        picker.protocol("WM_DELETE_WINDOW", cancel)
 
     def _browser_worker(self) -> None:
         while True:
             command, payload = self.browser_commands.get()
             try:
-                if command == "open":
-                    self.browser_manager.open(payload)
-                    self.browser_events.put(("opened", "Browser opened. Log in and start the video manually if needed."))
+                if command == "launch":
+                    self.browser_manager.launch_browser(payload)
+                    self.browser_events.put(
+                        ("opened", ("launch", "Application-launched browser opened."))
+                    )
+                elif command == "connect":
+                    endpoint, url = payload
+                    pages = self.browser_manager.connect_to_existing_browser(endpoint)
+                    if len(pages) == 1:
+                        self.browser_manager.select_page(0, url)
+                        self.browser_events.put(
+                            ("opened", ("connect", "Connected to the existing Chrome page."))
+                        )
+                    else:
+                        self.browser_events.put(
+                            ("page_choices", (pages, url))
+                        )
+                elif command == "select_page":
+                    page_index, url = payload
+                    self.browser_manager.select_page(page_index, url)
+                    self.browser_events.put(
+                        ("opened", ("connect", "Connected to the selected Chrome page."))
+                    )
+                elif command == "navigate":
+                    self.browser_manager.navigate(payload)
+                    self.browser_events.put(("navigated", "Browser page navigated."))
                 elif command == "close":
                     self.browser_manager.close()
-                    self.browser_events.put(("closed", "Browser closed."))
+                    if payload == "launch":
+                        message = "Application-launched browser closed."
+                    else:
+                        message = "Disconnected from Chrome; its browser window remains open."
+                    self.browser_events.put(("closed", message))
+                elif command == "shutdown":
+                    self.browser_manager.close()
                     return
             except Exception as exc:
-                self.browser_events.put(("error", str(exc)))
+                disconnected = command in ("select_page", "close", "shutdown")
+                message = str(exc)
+                if command == "select_page":
+                    try:
+                        self.browser_manager.close()
+                    except Exception as close_error:
+                        message += f"\nCould not clean up the browser connection: {close_error}"
+                self.browser_events.put(("error", (message, disconnected)))
+                if command == "shutdown":
+                    return
 
     def _poll_browser_events(self) -> None:
         try:
             while True:
-                event, message = self.browser_events.get_nowait()
-                self._log(message)
+                event, data = self.browser_events.get_nowait()
                 if event == "opened":
+                    mode, message = data
+                    self._log(message)
+                    self.browser_operation_pending = False
                     self.browser_open = True
+                    self.browser_connected = True
+                    self.connected_mode = mode
                     self.start_button.configure(state="normal")
-                    self.open_button.configure(state="normal", text="Browser opened")
+                    self.open_button.configure(state="normal", text="Navigate")
+                    self.disconnect_button.configure(
+                        state="normal",
+                        text="Close browser" if mode == "launch" else "Disconnect",
+                    )
+                    self._update_browser_mode()
+                elif event == "page_choices":
+                    pages, url = data
+                    self.browser_operation_pending = False
+                    self.browser_connected = True
+                    self.connected_mode = "connect"
+                    self._log("Connected. Select which open Chrome page to use.")
+                    self._show_page_picker(pages, url)
+                elif event == "navigated":
+                    self.browser_operation_pending = False
+                    self._log(data)
+                    self.open_button.configure(state="normal", text="Navigate")
+                elif event == "closed":
+                    self._log(data)
+                    self.browser_operation_pending = False
+                    self.browser_open = False
+                    self.browser_connected = False
+                    self.connected_mode = None
+                    self.start_button.configure(state="disabled")
+                    self.open_button.configure(state="normal")
+                    self.disconnect_button.configure(state="disabled", text="Disconnect")
+                    self._update_browser_mode()
                 elif event == "error":
-                    self.open_button.configure(state="normal", text="Open browser")
+                    message, disconnected = data
+                    self.browser_operation_pending = False
+                    self._log(f"Browser error: {message}")
+                    if disconnected:
+                        self.browser_open = False
+                        self.browser_connected = False
+                        self.connected_mode = None
+                        self.start_button.configure(state="disabled")
+                        self.disconnect_button.configure(state="disabled")
+                    self.open_button.configure(state="normal")
+                    self._update_browser_mode()
                     messagebox.showerror("Browser error", message)
         except queue.Empty:
             pass
@@ -309,7 +581,7 @@ class FootballRecorderApp(ctk.CTk):
             except RecorderError as exc:
                 messagebox.showerror("Recording error", str(exc))
 
-        self.browser_commands.put(("close", None))
+        self.browser_commands.put(("shutdown", None))
         self.destroy()
 
 

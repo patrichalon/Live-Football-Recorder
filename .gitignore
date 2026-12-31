@@ -1,2 +1,13 @@
 /__pycache__
 /.venv
+/ffmpeg# FFmpeg
+ffmpeg/
+
+# Browser profile
+browser_profile/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
